@@ -325,6 +325,12 @@ let camera = null;
 let sideLungeHoldSide = null;
 let crossArmStretchHoldSide = null;
 
+// 連續挑戰模式狀態
+let isChallengeMode = false;
+let challengeQueue = [];
+let challengeIndex = 0;
+let challengeNextTimer = null;
+
 // 未完成登入或查詢前，也先顯示完整月曆。
 renderCheckInCalendar();
 
@@ -340,7 +346,8 @@ history.replaceState({
 function navigatePage(page, {
     poseId = null,
     replace = false,
-    fromHistory = false
+    fromHistory = false,
+    skipIntro = false
 } = {}) {
     if (!["landing", "home", "workout"].includes(page)) {
         page = "landing";
@@ -413,7 +420,9 @@ function navigatePage(page, {
 
         showPoseUI(poseItem.id);
         startCamera();
-        openPoseIntro(poseItem.id);
+        if (!skipIntro) {
+            openPoseIntro(poseItem.id);
+        }
     }
 
     window.scrollTo(0, 0);
@@ -520,10 +529,21 @@ function enterWorkout(poseId) {
 }
 
 btnBackHome?.addEventListener("click", () => {
-    history.back();
+    navigatePage("home");
 });
 
+function clearChallengeState() {
+    if (challengeNextTimer) {
+        clearTimeout(challengeNextTimer);
+        challengeNextTimer = null;
+    }
+    isChallengeMode = false;
+    challengeQueue = [];
+    challengeIndex = 0;
+}
+
 function leaveWorkoutCleanup() {
+    clearChallengeState();
     stopCamera();
     closeTutorial();
     cancelCountdown();
@@ -633,7 +653,7 @@ function closeTutorial() {
     if (btnTutorial) btnTutorial.textContent = "教學";
 }
 
-function updateTutorialVideoSrc(poseId) {
+function updateTutorialVideoSrc(poseId, { autoPlay = true } = {}) {
     if (!tutorialVideo) return;
     const poseItem = POSE_DATABASE.find(
         p => p.id.toLowerCase() === poseId.toLowerCase()
@@ -641,8 +661,7 @@ function updateTutorialVideoSrc(poseId) {
 
     if (poseItem?.videoUrl) {
         const embedUrl = new URL(poseItem.videoUrl);
-        // 🌟 強制加上靜音 (mute=1) 與自動播放 (autoplay=1)
-        embedUrl.searchParams.set("autoplay", "1");
+        embedUrl.searchParams.set("autoplay", autoPlay ? "1" : "0");
         embedUrl.searchParams.set("mute", "1");
         embedUrl.searchParams.set("playsinline", "1");
         embedUrl.searchParams.set("rel", "0");
@@ -653,6 +672,7 @@ function updateTutorialVideoSrc(poseId) {
 }
 
 quickSwitchSelect?.addEventListener("change", e => {
+    clearChallengeState();
     const poseId = e.target.value;
     selectedPoseId = poseId;
 
@@ -661,9 +681,8 @@ quickSwitchSelect?.addEventListener("change", e => {
         currentWorkoutTitle.innerText = `${poseItem.title} 練習室`;
     }
 
-    // 若教學面板處於展開狀態，同步切換教學影片
     if (isTutorialVisible()) {
-        updateTutorialVideoSrc(poseId);
+        updateTutorialVideoSrc(poseId, { autoPlay: false });
     }
 
     showPoseUI(poseId);
@@ -687,10 +706,11 @@ btnTutorial?.addEventListener("click", () => {
         return;
     }
 
-    updateTutorialVideoSrc(selectedPoseId);
+    const shouldAutoPlay = !isIntroActive && !countdownTimer;
+    updateTutorialVideoSrc(selectedPoseId, { autoPlay: shouldAutoPlay });
+
     tutorialVideoContainer.classList.remove("hidden-container");
     btnTutorial.textContent = "關閉教學";
-    // 🌟 不暫停語音與偵測，維持鏡頭運作
 });
 
 // ==========================================
@@ -776,7 +796,12 @@ function startCountdownForPose(poseKey) {
         } else {
             cancelCountdown();
             switchPose(poseKey);
-
+            
+            // 🌟 倒數三秒結束後，若教學影片是開啟狀態，才切換為自動播放
+            if (isTutorialVisible()) {
+                updateTutorialVideoSrc(poseKey, { autoPlay: true });
+            }
+            
             speakHint(
                 `開始${guide ? guide.title : poseKey}，請就定位`,
                 { priority: true }
@@ -1296,14 +1321,14 @@ function analyzeSideStretch(lm) {
     if (missingParts.length > 0) {
         setText(
             sideStretchStatusDiv,
-            `請往後退，讓${missingParts.join("、")}完整入鏡`,
+            `請往後退，讓身體完整入鏡`,
             COLOR_ERR
         );
 
         setStatus("neutral");
         updateHold(false, "側腰拉伸");
 
-        queueHint("請往後退，讓肩膀、髖部、膝蓋與雙腳完整入鏡");
+        queueHint("請往後退，讓肩膀、膝蓋與雙腳完整入鏡");
         return;
     }
 
@@ -1470,7 +1495,7 @@ function analyzeTriangle(lm) {
     const isLeaningRight = wristR.y > hipR.y && wristL.y < shoulderL.y;
 
     if (!isLeaningLeft && !isLeaningRight) {
-        messages.push("請將上半身側傾，單手向下靠近腳踝，另一手向上延伸");
+        messages.push("將上半身側傾，單手向下靠近腳踝，另一手向上延伸");
     } else {
         const upElbowAngle = isLeaningLeft 
             ? calculateAngle(shoulderR, elbowR, wristR)
@@ -1528,14 +1553,14 @@ function analyzeSideLunge(lm) {
     if (missingParts.length > 0) {
         setText(
             sideLungeStatusDiv,
-            `請往後退，讓${missingParts.join("、")}完整入鏡`,
+            `請往後退，讓身體完整入鏡`,
             COLOR_ERR
         );
 
         setStatus("neutral");
         updateHold(false, "側弓箭步");
 
-        queueHint("請讓肩膀、髖部、膝蓋與雙腳完整入鏡");
+        queueHint("請讓肩膀、膝蓋與雙腳完整入鏡");
         return;
     }
 
@@ -1700,7 +1725,7 @@ function analyzeCrossArmStretch(lm) {
 
     if (!leftDetectable && !rightDetectable) {
         pauseDetection(
-            "請讓左手腕與右手肘，或右手腕與左手肘清楚入鏡"
+            "請讓雙肩清楚入鏡"
         );
         return;
     }
@@ -1774,7 +1799,7 @@ function analyzeWarrior2(lm) {
     const messages = [];
 
     if (!isLeftFront && !isRightFront) {
-        messages.push("請將雙腳大步跨開：前腳屈膝（約90度）、後腳打直");
+        messages.push("請將雙腳大步跨開：前腳屈膝約90度、後腳打直");
     } else {
         const bentAngle = isLeftFront ? leftKneeAngle : rightKneeAngle;
         const straightAngle = isLeftFront ? rightKneeAngle : leftKneeAngle;
@@ -1796,7 +1821,7 @@ function analyzeWarrior2(lm) {
     const elbowStraightR = calculateAngle(shoulderR, elbowR, wristR);
 
     if (armRaiseL < 65 || armRaiseR < 65) {
-        messages.push("雙臂請向前後兩側抬起，與地面平行");
+        messages.push("雙臂請向兩側抬起，與地面平行");
     } else if (armRaiseL > 115 || armRaiseR > 115) {
         messages.push("手臂抬太高了，保持水平即可");
     }
@@ -2023,12 +2048,72 @@ function handlePoseSuccess(poseNameChinese) {
     saveDailyRecord(poseNameChinese, "Perfect");
     hasSavedThisRep = true;
 
-    if (saveStatusDiv) {
-        saveStatusDiv.innerText = `🌟 完美${poseNameChinese}！已記錄！`;
-        saveStatusDiv.style.color = COLOR_OK;
+    // 若非連續挑戰模式，維持原本單一動作完成行為
+    if (!isChallengeMode) {
+        if (saveStatusDiv) {
+            saveStatusDiv.innerText = `🌟 完美${poseNameChinese}！已記錄！`;
+            saveStatusDiv.style.color = COLOR_OK;
+        }
+        speakHint(`太棒了！${poseNameChinese}完成！`, { priority: true });
+        return;
     }
 
-    speakHint(`太棒了！${poseNameChinese}完成！`, { priority: true });
+    // 連續挑戰模式：判斷是否還有下一個動作
+    const nextIndex = challengeIndex + 1;
+
+    if (nextIndex < challengeQueue.length) {
+        const nextPoseId = challengeQueue[nextIndex];
+        const nextPose = POSE_DATABASE.find(
+            p => p.id.toLowerCase() === nextPoseId.toLowerCase()
+        );
+        const nextTitle = nextPose ? nextPose.title : nextPoseId;
+
+        if (saveStatusDiv) {
+            saveStatusDiv.innerText =
+                `🌟 完美${poseNameChinese}！即將進入第 ${nextIndex + 1}/${challengeQueue.length} 關：${nextTitle}...`;
+            saveStatusDiv.style.color = COLOR_OK;
+        }
+
+        speakHint(
+            `太棒了！${poseNameChinese}完成！準備下一個動作，${nextTitle}`,
+            { priority: true }
+        );
+
+        challengeNextTimer = setTimeout(() => {
+            challengeNextTimer = null;
+            if (!isChallengeMode) return;
+
+            challengeIndex = nextIndex;
+            selectedPoseId = nextPose ? nextPose.id : nextPoseId;
+
+            if (quickSwitchSelect) {
+                quickSwitchSelect.value = selectedPoseId;
+            }
+
+            updateChallengeHeader();
+            showPoseUI(selectedPoseId);
+            startCountdownForPose(selectedPoseId);
+        }, 1500);
+    } else {
+        // 全部挑戰完成
+        const totalDone = challengeQueue.length;
+        clearChallengeState();
+
+        if (currentWorkoutTitle) {
+            currentWorkoutTitle.innerText = "🎉 連續挑戰全數完成！";
+        }
+
+        if (saveStatusDiv) {
+            saveStatusDiv.innerText =
+                `🏆 恭喜完成全部 ${totalDone} 個動作的連續挑戰！可點左上角返回大廳。`;
+            saveStatusDiv.style.color = COLOR_OK;
+        }
+
+        speakHint(
+            `太棒了！${poseNameChinese}完成！恭喜你完成全部 ${totalDone} 個動作的連續挑戰！`,
+            { priority: true }
+        );
+    }
 }
 
 // ==========================================
@@ -3008,3 +3093,106 @@ setInterval(async () => {
         if (!ok) localStorage.removeItem(summaryKey);
     }
 }, 30000);
+
+// ==========================================
+// 🌟 17. 連續挑戰模式彈窗與啟動流程
+// ==========================================
+const btnChallengeMode = document.getElementById("btn-challenge-mode");
+const challengeModal = document.getElementById("challenge-modal");
+const challengeSelectAll = document.getElementById("challenge-select-all");
+const challengePoseList = document.getElementById("challenge-pose-list");
+const btnCancelChallenge = document.getElementById("btn-cancel-challenge");
+const btnConfirmChallenge = document.getElementById("btn-confirm-challenge");
+
+function updateChallengeHeader() {
+    if (!isChallengeMode || challengeQueue.length === 0) return;
+
+    const currentId = challengeQueue[challengeIndex];
+    const poseItem = POSE_DATABASE.find(
+        p => p.id.toLowerCase() === currentId.toLowerCase()
+    );
+    const title = poseItem ? poseItem.title : currentId;
+
+    if (currentWorkoutTitle) {
+        currentWorkoutTitle.innerText =
+            `🔥 連續挑戰 (${challengeIndex + 1}/${challengeQueue.length})：${title}`;
+    }
+}
+
+function renderChallengeOptions() {
+    if (!challengePoseList) return;
+
+    if (challengeSelectAll) {
+        challengeSelectAll.checked = false;
+    }
+
+    challengePoseList.innerHTML = POSE_DATABASE.map(poseItem => `
+        <label style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #dfe4ea; border-radius: 10px; cursor: pointer; background: #fff;">
+            <input type="checkbox" name="challenge-pose" value="${escapeHtml(poseItem.id)}" style="width: 17px; height: 17px; cursor: pointer;">
+            <span style="font-size: 0.95rem; color: var(--text-main, #2f3542);">${escapeHtml(poseItem.title)}</span>
+        </label>
+    `).join("");
+
+    const checkboxes = challengePoseList.querySelectorAll('input[name="challenge-pose"]');
+    checkboxes.forEach(cb => {
+        cb.addEventListener("change", () => {
+            if (!challengeSelectAll) return;
+            const allChecked = Array.from(checkboxes).every(item => item.checked);
+            challengeSelectAll.checked = allChecked;
+        });
+    });
+}
+
+// 點擊導覽列「連續挑戰」
+btnChallengeMode?.addEventListener("click", () => {
+    if (!currentUser) {
+        alert("請先登入帳號！");
+        return;
+    }
+    closeAllPanels();
+    renderChallengeOptions();
+    if (challengeModal) challengeModal.style.display = "flex";
+});
+
+// 全選連動
+challengeSelectAll?.addEventListener("change", e => {
+    const checked = e.target.checked;
+    challengePoseList
+        ?.querySelectorAll('input[name="challenge-pose"]')
+        .forEach(cb => {
+            cb.checked = checked;
+        });
+});
+
+// 取消 -> 關閉彈窗回到大廳
+btnCancelChallenge?.addEventListener("click", () => {
+    if (challengeModal) challengeModal.style.display = "none";
+});
+
+// 確認 -> 進入練習室並倒數 3 秒開始第一個勾選動作
+btnConfirmChallenge?.addEventListener("click", () => {
+    const selectedIds = Array.from(
+        challengePoseList?.querySelectorAll('input[name="challenge-pose"]:checked') || []
+    ).map(cb => cb.value);
+
+    if (selectedIds.length === 0) {
+        alert("請至少勾選一個要挑戰的瑜珈動作！");
+        return;
+    }
+
+    if (challengeModal) challengeModal.style.display = "none";
+
+    // 先進入練習室（skipIntro: true 略過單一動作介紹彈窗）
+    navigatePage("workout", {
+        poseId: selectedIds[0],
+        skipIntro: true
+    });
+
+    // 設定連續挑戰佇列並直接倒數 3 秒開始
+    isChallengeMode = true;
+    challengeQueue = selectedIds;
+    challengeIndex = 0;
+
+    updateChallengeHeader();
+    startCountdownForPose(selectedIds[0]);
+});
